@@ -205,6 +205,12 @@ describe("test-drive data isolation", () => {
 });
 
 describe("test-drive bootstrap validation", () => {
+  it("starts the claude harness on a subscription seat with no API key", () => {
+    const resolved = resolveTestDriveBootstrap({}, { CLAUDE_CODE_OAUTH_TOKEN: "seat-token" });
+    expect(resolved).toMatchObject({ credential: "", credentialSource: "CLAUDE_CODE_OAUTH_TOKEN" });
+    expect(() => resolveTestDriveBootstrap({}, {})).toThrow(/No credential found/);
+  });
+
   it("uses Claude defaults and the canonical environment credential", () => {
     const resolved = resolveTestDriveBootstrap({}, { ANTHROPIC_API_KEY: "anthropic-secret" });
     expect(resolved).toMatchObject({

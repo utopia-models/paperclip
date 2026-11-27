@@ -231,6 +231,12 @@ export function assertTestDriveDatabaseIsolation(
   }
 }
 
+function claudeSeatLogin(env: NodeJS.ProcessEnv): string | null {
+  if (env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return "CLAUDE_CODE_OAUTH_TOKEN";
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim() || (env.HOME ? path.join(env.HOME, ".claude") : "");
+  return configDir && fs.existsSync(path.join(configDir, ".credentials.json")) ? "claude subscription login" : null;
+}
+
 export function resolveTestDriveBootstrap(
   options: TestDriveOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -268,6 +274,13 @@ export function resolveTestDriveBootstrap(
     throw new Error("--api-key-env must name a valid environment variable.");
   }
   const credential = options.apiKey ?? env[sourceEnvName];
+  // utopia-models/paperclip: a Claude subscription seat needs no API key. With no key named on the command line, the
+  // claude harness runs on the login `claude` already holds (CLAUDE_CODE_OAUTH_TOKEN or the config directory).
+  const seatLogin = harness === "claude" && options.apiKey === undefined && options.apiKeyEnv === undefined
+    && !credential?.trim() && claudeSeatLogin(env);
+  if (seatLogin) {
+    return { ...definition, companyName, agentName, ...(model ? { model } : {}), credential: "", credentialSource: seatLogin };
+  }
   if (!credential || credential.trim().length === 0) {
     throw new Error(
       `No credential found. Set ${sourceEnvName}, pass --api-key-env <variable>, or pass --api-key <value>.`,
@@ -356,16 +369,19 @@ export async function bootstrapTestDrive(input: {
       await input.api.post<Company>("/api/companies", { name: resolved.companyName }),
       "creating the test company",
     );
-    await input.api.post(`/api/companies/${company.id}/user-secret-definitions`, {
-      key: resolved.credentialTarget,
-      name: resolved.credentialName,
-    });
-    await input.api.post(`/api/companies/${company.id}/me/user-secrets`, {
-      definitionKey: resolved.credentialTarget,
-      value: resolved.credential,
-    });
+    // an empty credential is a subscription seat: nothing to store, and no ANTHROPIC_API_KEY reaches the agent
+    if (resolved.credential) {
+      await input.api.post(`/api/companies/${company.id}/user-secret-definitions`, {
+        key: resolved.credentialTarget,
+        name: resolved.credentialName,
+      });
+      await input.api.post(`/api/companies/${company.id}/me/user-secrets`, {
+        definitionKey: resolved.credentialTarget,
+        value: resolved.credential,
+      });
+    }
 
-    const adapterConfig: Record<string, unknown> = {
+    const adapterConfig: Record<string, unknown> = resolved.credential ? {
       env: {
         [resolved.credentialTarget]: {
           type: "user_secret_ref",
@@ -374,7 +390,7 @@ export async function bootstrapTestDrive(input: {
           required: true,
         },
       },
-    };
+    } : {};
     if (resolved.model) adapterConfig.model = resolved.model;
 
     const agent = requiredApiResult(
